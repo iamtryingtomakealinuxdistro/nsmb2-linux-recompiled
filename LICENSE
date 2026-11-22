@@ -1,6 +1,15 @@
 MIT License
 
-Copyright (c) 2026 HassanB48
+Copyright (c) 2026 New Super Mario Bros. 2 Recompiled Linux build contributors
+
+The scripts in this repository are derived from the build scripts of
+"New Super Mario Bros. 2 Recompiled" (https://github.com/Okxmir/new-super-mario-bros-2-recompiled),
+MIT License, Copyright (c) 2026 New Super Mario Bros. 2 Recompiled contributors, and from the
+Clockwork runtime (https://github.com/watchmakerers/clockwork), MIT License,
+Copyright (c) 2026 watchmakerers.
+
+This repository contains no game code, no game data and no compiled game. Building it requires the
+user's own copy of the game.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

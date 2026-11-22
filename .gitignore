@@ -1,0 +1,14 @@
+# Build output and anything derived from a cartridge (never commit these)
+work/
+dist/
+roms/
+rom.txt
+*.3ds
+*.cci
+*.cxi
+*.cia
+*.ncch
+*.rar
+*.zip
+*.tar.xz
+__pycache__/

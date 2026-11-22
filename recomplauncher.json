@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "repo": "HassanB48/nsmb2-linux-recompiled",
+  "name": "New Super Mario Bros. 2 Recompiled (Linux build)",
+  "license": "MIT",
+  "start": {
+    "linux": "play.sh",
+    "program": [
+      "play.sh"
+    ]
+  },
+  "needs": "Your own decrypted European Nintendo 3DS cartridge image (.3ds, CTR-P-ABEP, original revision).",
+  "player_note": "The first Play builds the game from your cartridge (several minutes, needs internet once)."
+}
