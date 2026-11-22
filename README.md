@@ -1,5 +1,7 @@
 # New Super Mario Bros. 2 Recompiled — Linux build
 
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 Experimental native x64 port of the European Nintendo 3DS release (`CTR-P-ABEP`), built on **Linux**
 and played through **Proton** or Wine. The build translates the original ARM and Thumb code to C and
 cross-compiles it for x64 with **LLVM-MinGW**; it reads the original game resources from your own
@@ -30,8 +32,11 @@ source snapshot plus the Linux build chain, so the game can be built and played 
 
 ### With RecompLauncher
 
-Add this repository in RecompLauncher (*add a recomp by link*) and press **Play**: pick the
-cartridge on the game page, and the first Play builds the game for you.
+The release ships `recomplauncher.json`, so the launcher sets the game up itself: pick your
+cartridge on the game's page, its setup step recompiles it (progress shown), and **Play**
+starts the built game. Settings in the launcher: internal resolution, scaling, widescreen,
+HUD size, volume, language, plus VSync, frame interpolation and fullscreen under Advanced.
+Add the repository with *add a recomp by link* if it isn't in the store yet.
 
 ## Default controls
 
