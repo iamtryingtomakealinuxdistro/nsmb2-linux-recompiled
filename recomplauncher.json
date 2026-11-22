@@ -1,14 +1,138 @@
 {
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
   "repo": "HassanB48/nsmb2-linux-recompiled",
   "name": "New Super Mario Bros. 2 Recompiled (Linux build)",
-  "license": "MIT",
-  "start": {
-    "linux": "play.sh",
-    "program": [
-      "play.sh"
-    ]
+  "game": {
+    "kind": "iso_or_folder",
+    "label": "Your decrypted European New Super Mario Bros. 2 cartridge image (.3ds, .cci or .cxi, CTR-P-ABEP, original revision)."
   },
-  "needs": "Your own decrypted European Nintendo 3DS cartridge image (.3ds, CTR-P-ABEP, original revision).",
-  "player_note": "The first Play builds the game from your cartridge (several minutes, needs internet once)."
+  "prepare": {
+    "program": ["build.sh"],
+    "args": ["--prepare", "--rom", "{game}", "--work", "{data}/build"],
+    "label": "Recompiling the game from your cartridge",
+    "timeout": 7200,
+    "done": ["{data}/build/dist/NewSuperMarioBros2.exe"],
+    "version": "1.0.0"
+  },
+  "start": {
+    "program": ["play.sh"],
+    "args": ["--work", "{data}/build"]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [{ "path": "{data}/build/dist/userdata/settings.ini" }],
+      "new": { "language": "1", "resolution": "4", "filter": "1" }
+    }
+  ],
+  "settings": [
+    {
+      "id": "resolution",
+      "label": "Internal Resolution",
+      "help": "How sharp the 3D is drawn. 4x is 1600x960; the 3DS itself is 400x240.",
+      "group": "Display",
+      "choices": [
+        { "label": "1x (400x240)", "set": { "resolution": "1" } },
+        { "label": "2x (800x480)", "set": { "resolution": "2" } },
+        { "label": "3x (1200x720)", "set": { "resolution": "3" } },
+        { "label": "4x (1600x960)", "set": { "resolution": "4" } }
+      ],
+      "defaults": { "resolution": "1" }
+    },
+    {
+      "id": "filter",
+      "label": "Scaling",
+      "help": "How the picture is scaled to the window. Smooth takes the blockiness off.",
+      "group": "Display",
+      "choices": [
+        { "label": "Sharp pixels", "set": { "filter": "0" } },
+        { "label": "Smooth", "set": { "filter": "1" } },
+        { "label": "Nearest neighbor", "set": { "filter": "2" } }
+      ],
+      "defaults": { "filter": "0" }
+    },
+    {
+      "id": "widescreen",
+      "label": "Widescreen",
+      "help": "Fills a 16:9 screen instead of the 3DS's 5:3 picture. F7 in game.",
+      "group": "Display",
+      "choices": [
+        { "label": "Off", "set": { "widescreen": "0" } },
+        { "label": "On", "set": { "widescreen": "1" } }
+      ],
+      "defaults": { "widescreen": "0" }
+    },
+    {
+      "id": "hud_size",
+      "label": "HUD Size",
+      "help": "How big dialogue boxes and other 2D on the top screen are drawn.",
+      "group": "Display",
+      "slider": { "key": "hud_size", "min": 50, "max": 100, "step": 5, "format": "%d" },
+      "defaults": { "hud_size": "80" }
+    },
+    {
+      "id": "volume",
+      "label": "Volume",
+      "group": "Audio",
+      "slider": { "key": "volume", "min": 0, "max": 100, "step": 5, "format": "%d" },
+      "defaults": { "volume": "25" }
+    },
+    {
+      "id": "language",
+      "label": "Game Language",
+      "group": "Language",
+      "choices": [
+        { "label": "English", "set": { "language": "1" } },
+        { "label": "French", "set": { "language": "2" } },
+        { "label": "German", "set": { "language": "3" } },
+        { "label": "Italian", "set": { "language": "4" } },
+        { "label": "Spanish", "set": { "language": "5" } },
+        { "label": "Dutch", "set": { "language": "8" } },
+        { "label": "Portuguese", "set": { "language": "9" } },
+        { "label": "Russian", "set": { "language": "10" } }
+      ],
+      "defaults": { "language": "1" }
+    },
+    {
+      "id": "vsync",
+      "label": "VSync",
+      "group": "Advanced",
+      "advanced": true,
+      "choices": [
+        { "label": "Off", "set": { "vsync": "0" } },
+        { "label": "On", "set": { "vsync": "1" } }
+      ],
+      "defaults": { "vsync": "1" }
+    },
+    {
+      "id": "frame_interpolation",
+      "label": "Frame Interpolation",
+      "help": "Shows the game's 30 fps scenes at 60 with frames made in between.",
+      "group": "Advanced",
+      "advanced": true,
+      "choices": [
+        { "label": "Off", "set": { "frame_interpolation": "0" } },
+        { "label": "On", "set": { "frame_interpolation": "1" } }
+      ],
+      "defaults": { "frame_interpolation": "0" }
+    },
+    {
+      "id": "fullscreen",
+      "label": "Fullscreen",
+      "help": "Starts on the whole screen. F11 does the same in game.",
+      "group": "Advanced",
+      "advanced": true,
+      "choices": [
+        { "label": "Windowed", "set": { "fullscreen": "0" } },
+        { "label": "Fullscreen", "set": { "fullscreen": "1" } }
+      ],
+      "defaults": { "fullscreen": "0" }
+    }
+  ],
+  "saves": ["{data}/build/dist/userdata"],
+  "system": {
+    "linux": { "glibc": "2.35" }
+  }
 }
