@@ -10,27 +10,35 @@
 #   ./build.sh --rom "/path/New Super Mario Bros. 2 (Europe).3ds" [options]
 #
 # Options
+#   --rom FILE       your decrypted European cartridge image (needed on the first build)
+#   --game FILE      the same, under the name launchers pass it by (Recomp Standards)
+#   --keys FILE      slot 0x2C KeyX (32 hex digits), for an encrypted retail image
 #   --source DIR     extracted 'source' folder of the upstream release (required on the first run;
 #                    the tree is copied into WORK/source and never modified afterwards)
 #   --work DIR       scratch/build tree (default: ./work)
 #   --jobs N         parallel compiler jobs (default: all cores)
 #   --fast           compile the game code with -O0 (quick toolchain check, slow game)
+#   --prepare        RecompLauncher setup step: no headers, "progress <0..1> <text>" lines
 #   --install-to DIR copy the finished game files into an existing game folder
 #   -h, --help       this text
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-ROM=""; SOURCE=""; WORK="$HERE/work"; JOBS=$(nproc 2>/dev/null || echo 4); FAST=0; INSTALL_TO=""
-usage() { sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+ROM=""; SOURCE=""; WORK="$HERE/work"; JOBS=$(nproc 2>/dev/null || echo 4); FAST=0; INSTALL_TO=""; PREPARE=0; KEYS=""
+# The help is the comment block at the top of this file (everything from line 2 up to the first
+# line that isn't a comment).
+usage() { awk 'NR > 1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "${BASH_SOURCE[0]}"; }
 
 while (($#)); do
   case $1 in
-    -rom|--rom)   ROM=${2:?}; shift 2;;
+    -rom|--rom|--game) ROM=${2:?}; shift 2;;   # --game: the standard name launchers pass
+    --keys)       KEYS=${2:?}; shift 2;;
     --rom=*)      ROM=${1#*=}; shift;;
     --source)     SOURCE=${2:?}; shift 2;;
     --work)       WORK=${2:?}; shift 2;;
     --jobs)       JOBS=${2:?}; shift 2;;
     --fast)       FAST=1; shift;;
+    --prepare)    PREPARE=1; shift;;
     --install-to) INSTALL_TO=${2:?}; shift 2;;
     -h|--help)    usage; exit 0;;
     *) echo "unknown option: $1" >&2; usage >&2; exit 2;;
@@ -47,7 +55,15 @@ DIST="$WORK/dist"
 FAST_FLAG=$([[ $FAST == 1 ]] && echo ON || echo OFF)
 CODE_SHA=596068edc3508aa8822cc389461b585d530875b02a66070fc0af25fe88e98c94
 
-stage() { printf '\n\033[1m== %s ==\033[0m\n' "$*"; }
+# With --prepare (RecompLauncher's setup step, run without a window and never asked anything) every
+# stage prints a "progress <0..1> <text>" line the launcher shows under the step, instead of headers.
+stage() { # fraction text
+  if [[ ${PREPARE:-0} == 1 ]]; then
+    printf 'progress %s %s\n' "$1" "$2"
+  else
+    printf '\n\033[1m== %s ==\033[0m\n' "$2"
+  fi
+}
 for t in curl tar unzip python3 cmake ninja sha256sum; do
   command -v "$t" >/dev/null || { echo "missing required tool: $t" >&2; exit 1; }
 done
@@ -57,7 +73,7 @@ cmake_ver=$(cmake --version | head -1 | awk '{print $3}')
 [[ ${cmake_ver%%.*} -ge 3 ]] && [[ $(echo "$cmake_ver" | cut -d. -f2) -ge 24 ]] || {
   echo "CMake 3.24 or newer is required (found $cmake_ver)" >&2; exit 1; }
 
-stage "1/8 sources and pinned dependencies"
+stage 0.02 "1/8 sources and pinned dependencies"
 # The project source comes from the official release archive: its "source" folder is a newer
 # snapshot than the git repository (only that one accepts the LLVM-MinGW toolchain).
 UPSTREAM_TAG=v1.1.4
@@ -106,7 +122,7 @@ fi
 mkdir -p "$UP" "$TC" "$SRC/extracted" "$SRC/build/tools" "$SRC/logs"
 bash "$HERE/scripts/fetch-deps.sh" "$UP" "$TC"
 
-stage "2/8 unpack toolchain and upstream sources"
+stage 0.08 "2/8 unpack toolchain and upstream sources"
 mkdir -p "$TC/llvm-mingw"
 [[ -e $TC/llvm-mingw/bin/x86_64-w64-mingw32-clang ]] || \
   tar -xJf "$TC/llvm-mingw.tar.xz" -C "$TC/llvm-mingw" --strip-components=1
@@ -135,7 +151,7 @@ cat > "$UP/SDL3-3.4.0/cmake/SDL3Config.cmake" <<'EOF'
 include("${CMAKE_CURRENT_LIST_DIR}/../x86_64-w64-mingw32/lib/cmake/SDL3/SDL3Config.cmake")
 EOF
 
-stage "3/8 host Rust 1.100.0"
+stage 0.14 "3/8 host Rust 1.100.0"
 RUSTC="$TC/rustenv/bin/rustc"
 if [[ ! -x $RUSTC ]]; then
   rm -rf "$TC/rsrc"; mkdir -p "$TC/rsrc/rustc" "$TC/rsrc/std"
@@ -146,7 +162,7 @@ if [[ ! -x $RUSTC ]]; then
 fi
 echo "  $("$RUSTC" --version)"
 
-stage "4/8 host tools: recomp and ctrx (scripts/build_tools.cmd, for Linux)"
+stage 0.22 "4/8 host tools: recomp and ctrx (scripts/build_tools.cmd, for Linux)"
 [[ -x $SRC/build/tools/recomp ]] || {
   python3 "$SRC/tools/prepare_recompiler.py" "$UP/clockwork-master/tools/recomp/src" "$SRC/build/tools/recomp-src"
   "$RUSTC" --edition=2024 -C opt-level=2 -C debuginfo=0 --crate-name recomp \
@@ -166,9 +182,11 @@ stage "4/8 host tools: recomp and ctrx (scripts/build_tools.cmd, for Linux)"
     "$UP/clockwork-master/tools/ctrx/src/main.rs" -o "$SRC/build/tools/ctrx"
 }
 
-stage "5/8 cartridge (scripts/prepare.ps1, extracting part)"
+stage 0.32 "5/8 cartridge (scripts/prepare.ps1, extracting part)"
 if [[ ! -e $SRC/extracted/NSMB2-EUR.cxi ]]; then
-  python3 "$SRC/tools/cartridge.py" --extract "$SRC/extracted/NSMB2-EUR.pending.cxi" "$ROM"
+  key_args=()
+  [[ -n $KEYS ]] && key_args=(--key-file "$KEYS")
+  python3 "$SRC/tools/cartridge.py" --extract "$SRC/extracted/NSMB2-EUR.pending.cxi" "$ROM" ${key_args[@]+"${key_args[@]}"}
   python3 "$SRC/tools/verify_extraction.py" "$SRC/extracted/NSMB2-EUR.pending.cxi"
   mv "$SRC/extracted/NSMB2-EUR.pending.cxi" "$SRC/extracted/NSMB2-EUR.cxi"
 fi
@@ -181,7 +199,7 @@ got=$(sha256sum "$SRC/extracted/nsmb2-eur/code.bin" | cut -d' ' -f1)
   echo "This cartridge is not the supported European original revision (code.bin $got)." >&2; exit 1; }
 echo "  code.bin matches CTR-P-ABEP (original revision)"
 
-stage "6/8 ARM -> C recompilation"
+stage 0.45 "6/8 ARM -> C recompilation"
 if [[ ! -e $SRC/generated/nsmb2-eur/recomp_0010.c ]]; then
   mkdir -p "$SRC/build/generated-staging" "$SRC/generated/nsmb2-eur"
   "$SRC/build/tools/recomp" emit "$SRC/extracted/nsmb2-eur" "$SRC/build/generated-staging" \
@@ -190,7 +208,7 @@ if [[ ! -e $SRC/generated/nsmb2-eur/recomp_0010.c ]]; then
 fi
 echo "  $(ls "$SRC/generated/nsmb2-eur"/*.c | wc -l) C files, $(du -sh "$SRC/generated/nsmb2-eur" | cut -f1)"
 
-stage "7/8 system resources (scripts/prepare_system.ps1)"
+stage 0.62 "7/8 system resources (scripts/prepare_system.ps1)"
 SYSA="$UP/citra_system_archives-f470e0c9d341db73b8a24880295d2eab4cd81660"
 # mii.py appends "../" to sys.path, so it must run from shared_font (as prepare_system.ps1 does).
 [[ -e $SRC/extracted/mii.romfs ]] || (
@@ -200,7 +218,7 @@ if [[ ! -e $SRC/extracted/shared-font.bcfnt ]]; then
   cp -f "$SYSA/shared_font/code.bcfnt" "$SRC/extracted/shared-font.bcfnt"
 fi
 
-stage "8/8 cross build and package"
+stage 0.68 "8/8 cross build and package"
 export NSMB2_LLVM_MINGW="$TC/llvm-mingw"
 cmake -S "$SRC" -B "$BUILD" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$HERE/cmake/llvm-mingw-toolchain.cmake" \
@@ -217,10 +235,11 @@ cp -f "$SRC/licenses/Clockwork.txt" "$SRC/licenses/LuigisMansion2Recompiled.txt"
 cp -f "$UP/SDL3-3.4.0/LICENSE.txt" "$DIST/licenses/SDL.txt" 2>/dev/null || true
 cp -f "$UP/xbyak-df112862583c2d327c1d9782fd28f53aa675f11d/COPYRIGHT" "$DIST/licenses/Xbyak.txt" 2>/dev/null || true
 [[ -e $DIST/userdata/settings.ini ]] || printf 'language=1\n' > "$DIST/userdata/settings.ini"
+[[ ${PREPARE:-0} == 1 ]] && printf 'progress 1.0 Ready to play\n'
 echo "  Playable folder: $DIST"
 
 if [[ -n $INSTALL_TO ]]; then
-  stage "install into $INSTALL_TO"
+  stage 0.98 "install into $INSTALL_TO"
   mkdir -p "$INSTALL_TO"
   cp -f "$DIST/NewSuperMarioBros2.exe" "$DIST/SDL3.dll" "$DIST/NSMB2-EUR.cxi" \
         "$DIST/mii.romfs" "$DIST/shared-font.bcfnt" "$INSTALL_TO/"
