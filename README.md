@@ -107,4 +107,4 @@ release). Nothing is uploaded from your machine.
 
 The port is by **Okxmir** and contributors (MIT); the recompiler runtime is **Clockwork** by
 watchmakerers (MIT); SDL3, Xbyak, LLVM-MinGW and DXC keep their own licences, copied next to the
-built game and in `source/licenses/`. See [LICENSE](LICENSE).
+built game and in `source/licenses/`. See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md).
