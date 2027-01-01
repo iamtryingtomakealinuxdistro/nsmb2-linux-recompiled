@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=New Super Mario Bros. 2
+Comment=Experimental recompiled port of New Super Mario Bros. 2 (European release)
+Exec=AppRun
+Icon=nsmb2
+Categories=Game;ActionGame;
+Terminal=false

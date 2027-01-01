@@ -27,7 +27,7 @@ find_package(SDL3 REQUIRED CONFIG COMPONENTS SDL3)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS tools/prepare_runtime.py)
 execute_process(
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/prepare_runtime.py"
-            "${UPSTREAM}/clockwork-master/runtime" "${RUNTIME}"
+            "${UPSTREAM}/clockwork-master/runtime" "${RUNTIME}" "${GENERATED}"
     COMMAND_ERROR_IS_FATAL ANY
 )
 
@@ -108,6 +108,15 @@ add_custom_command(
     VERBATIM
 )
 target_sources(NewSuperMarioBros2 PRIVATE "${LCD_HEADER}")
+set(POSTFX_HEADER "${CMAKE_CURRENT_BINARY_DIR}/nsmb2_postfx.inc")
+add_custom_command(
+    OUTPUT "${POSTFX_HEADER}"
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tools/compile_postfx.py"
+            "${DXC}" "${CMAKE_CURRENT_SOURCE_DIR}/src/theme_postfx.hlsl" "${POSTFX_HEADER}"
+    DEPENDS tools/compile_postfx.py src/theme_postfx.hlsl "${DXC}"
+    VERBATIM
+)
+target_sources(NewSuperMarioBros2 PRIVATE "${POSTFX_HEADER}")
 target_include_directories(NewSuperMarioBros2 PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
 

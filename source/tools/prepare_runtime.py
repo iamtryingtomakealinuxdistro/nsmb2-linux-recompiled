@@ -11,12 +11,21 @@ def between(source, start, end):
 
 
 def edit(path, transform):
-    path.write_text(transform(path.read_text(encoding="utf-8")), encoding="utf-8")
+    old = path.read_text(encoding="utf-8")
+    new = transform(old)
+    if new != old:
+        path.write_text(new, encoding="utf-8")
 
 
 def frontend(source):
     source = source.replace('#include "handoff.h"\n', '').replace('#include "launcher.h"\n', '')
-    source = source.replace('#include "settings.h"\n', '#include "settings.h"\n#include "resolution_menu.h"\n')
+    source = source.replace('#include "settings.h"\n', '#include "settings.h"\n#include "resolution_menu.h"\n#include "level_themes.h"\n#include "memory.h"\n#include "status_hud.h"\n#include "dlc_menu.h"\n#include "theme_postfx.h"\n')
+    source = source.replace(
+        "    s.load();\n",
+        "    s.load();\n"
+        "    // The FPS counter always starts off; enable it in Settings when wanted.\n"
+        "    s.show_fps = false;\n",
+    )
     source = source.replace(between(source, "bool hand_off_or_explain", "void run(void (*start)"), "")
     source = source.replace("const char *cli_dump, bool force_launcher, bool play", "const char *cli_dump")
     source = source.replace(
@@ -41,22 +50,10 @@ def frontend(source):
     source = source.replace(
         "    SDL_SetWindowFullscreen(window, s.fullscreen); // the game's own choice, whatever the launcher was",
         "    if (s.fullscreen) SDL_SetWindowFullscreen(window, true);\n"
-        "    ResolutionMenu resolution_menu(window, s);\n"
-        "    resolution_menu.set_visible(!(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN));\n"
         "    SDL_RaiseWindow(window);")
-    source = source.replace(
-        """                    s.fullscreen = !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN);
-                    SDL_SetWindowFullscreen(window, s.fullscreen);
-                    s.save();""",
-        """                    const bool fullscreen = !(SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN);
-                    if (fullscreen) resolution_menu.set_visible(false);
-                    SDL_SetWindowFullscreen(window, fullscreen);
-                    s.fullscreen = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
-                    resolution_menu.set_visible(!s.fullscreen);
-                    s.save();""")
     source = source.replace("    pica::set_resolution_scale(s.resolution);",
                             "    pica::set_resolution_scale(s.resolution);\n"
-                            '    LOG("graphics: resolution %dx", std::clamp(s.resolution, 1, 4));')
+                            '    LOG("graphics: resolution %dx", std::clamp(s.resolution, 1, 32));')
     source = source.replace(
         "void present_gpu(int screen, SDL_GPUTexture *texture, int width, int height) {\n    if (screen == 0) {",
         """void present_gpu(int screen, SDL_GPUTexture *texture, int width, int height) {
@@ -153,17 +150,37 @@ void SDLCALL capture_sdl_log(void *, int category, SDL_LogPriority priority, con
     const bool log_presentation = std::getenv("NSMB2_FPS") != nullptr;
     uint64_t presentation_since = SDL_GetTicksNS();
     uint64_t longest_present = 0;
-    unsigned presentations = 0;''',
+    unsigned presentations = 0;
+    float measured_fps = 0.0f;
+    Uint64 fps_window_ns = SDL_GetTicksNS();
+    Uint64 last_present_ns = 0;
+    unsigned fps_window_frames = 0;''',
     )
     source = source.replace("#include <atomic>\n", "#include <atomic>\n#include <chrono>\n#include <condition_variable>\n")
     source = source.replace("std::mutex frame_lock;",
                             """std::mutex frame_lock;
 std::condition_variable frame_ready;
 bool lcd_present_pending = false;
-std::vector<SDL_GPUTexture *> retired_gpu_frames;""")
+std::vector<SDL_GPUTexture *> retired_gpu_frames;
+// In-level pause: the game's GSP thread waits here while the pause menu is open.
+std::mutex pause_lock;
+std::condition_variable pause_cv;
+bool game_paused = false;""")
     source = source.replace(
         "// a dump this executable can't play: hand it to the one that can, or say why not (false)",
-        """void finish_scanout(const std::vector<SDL_GPUTexture *> &retired) {
+        """void set_game_paused(bool paused) {
+    {
+        std::lock_guard lk(pause_lock);
+        game_paused = paused;
+    }
+    pause_cv.notify_all();
+}
+
+void finish_scanout(const std::vector<SDL_GPUTexture *> &retired) {
+    {
+        std::unique_lock lk(pause_lock);
+        pause_cv.wait(lk, [] { return !game_paused; });
+    }
     {
         std::lock_guard lk(frame_lock);
         retired_gpu_frames.insert(retired_gpu_frames.end(), retired.begin(), retired.end());
@@ -175,6 +192,7 @@ std::vector<SDL_GPUTexture *> retired_gpu_frames;""")
         "    auto show_message = [&](std::string text) { message = std::move(text), message_until = SDL_GetTicks() + 2500; };",
         """    bool redraw_requested = true;
     bool overlay_was_visible = false;
+    bool suppress_game_input = false;
     auto show_message = [&](std::string text) {
         message = std::move(text);
         message_until = SDL_GetTicks() + 2500;
@@ -182,23 +200,217 @@ std::vector<SDL_GPUTexture *> retired_gpu_frames;""")
     };""")
     source = source.replace("    auto relayout = [&] {\n", "    auto relayout = [&] {\n        redraw_requested = true;\n")
     source = source.replace(
-        "        while (SDL_PollEvent(&e)) {\n",
-        """        while (SDL_PollEvent(&e)) {
+        "    void update() {\n        const Settings &s = settings();\n        const float W[2] = {top_width, float(BOTTOM_WIDTH)}, H = float(SCREEN_HEIGHT);\n        src[0] = {0, 0, W[0], H}, src[1] = {0, 0, W[1], H};\n        alpha[0] = alpha[1] = 1;\n        framed = false;\n",
+        """    void update() {
+        const Settings &s = settings();
+        const float W[2] = {top_width, float(BOTTOM_WIDTH)}, H = float(SCREEN_HEIGHT);
+        src[0] = {0, 0, W[0], H}, src[1] = {0, 0, W[1], H};
+        alpha[0] = alpha[1] = 1;
+        framed = false;
+        if (game == "nsmb2") {
+            // NSMB2 always uses the first screen: its menus (drawn on the 3DS bottom LCD) are
+            // centered on it and every other scene fills it; the second screen is never shown.
+            const bool menu = context == CTX_MENU;
+            w = W[0], h = H;
+            shown[0] = shown[1] = false;
+            first = menu ? 1 : 0;
+            if (menu) {
+                shown[1] = true;
+                rect[1] = {(w - W[1]) / 2, 0, W[1], H};
+            } else {
+                shown[0] = true;
+                rect[0] = {0, 0, w, h};
+            }
+            return;
+        }
+""",
+    )
+    source = source.replace(
+        "    layout.game = game_id;\n    layout.update();\n    SDL_SetRenderLogicalPresentation(renderer, int(layout.w), int(layout.h), SDL_LOGICAL_PRESENTATION_LETTERBOX);",
+        """    layout.game = game_id;
+    layout.update();
+    {
+        // Fit the window to the title's layout (NSMB2 shows only the first screen).
+        int ww, wh;
+        SDL_GetWindowSize(window, &ww, &wh);
+        if (ww > 0 && layout.w > 0 && layout.h > 0) {
+            const int want_h = std::max(1, int(float(ww) * layout.h / layout.w));
+            if (want_h != wh) SDL_SetWindowSize(window, ww, want_h);
+        }
+    }
+    SDL_SetRenderLogicalPresentation(renderer, int(layout.w), int(layout.h), SDL_LOGICAL_PRESENTATION_LETTERBOX);""",
+    )
+    source = source.replace(
+        "    relayout();\n\n    SDL_Texture *textures[2];",
+        """    relayout();
+
+    GameMenu game_menu(window, renderer, s);
+    game_menu.set_pause(set_game_paused);
+    DlcMenu dlc_menu(renderer);
+    StatusHud status_hud;
+    LevelThemeOverlay level_theme_overlay;
+    ThemePostFx theme_postfx;
+
+    SDL_Texture *textures[2];""")
+    source = source.replace(
+        "    // the game gets a large host stack: recompiled code nests as deeply as the guest's calls\n"
+        "    SDL_PropertiesID props = SDL_CreateProperties();",
+        "    // Reserve guest memory before the display loop reads the level-state pointer.\n"
+        "    // The game thread's own mem::init() keeps the same memory (init is idempotent).\n"
+        "    mem::init();\n\n"
+        "    // the game gets a large host stack: recompiled code nests as deeply as the guest's calls\n"
+        "    SDL_PropertiesID props = SDL_CreateProperties();")
+    source = source.replace(
+        "        while (SDL_PollEvent(&e)) {\n            switch (e.type) {",
+        """        // NSMB2 keeps a pointer to the active level/player state at 0x005E61E8 in its
+        // .bss. It is null on the title, file select and world map, and set while a
+        // level is running. This is the pinned European original revision.
+        const uint32_t level_state = mem::is_committed(0x005E61E8) ? mem::read32(0x005E61E8) : 0;
+        const bool in_level_state = level_state >= 0x08000000 && level_state < 0x30000000 &&
+                                    mem::is_committed(level_state);
+        if (game_id == "nsmb2") {
+            // NSMB2's startup, title and file-select scenes draw on the 3DS bottom LCD: center those
+            // on the single first-screen canvas and show every other scene full size.
+            const uint32_t scene_word = mem::is_committed(0x005EE930) ? mem::read32(0x005EE930) : 0;
+            const uint16_t scene_id = uint16_t(scene_word >> 16);
+            const Context want = (scene_id == 4 || scene_id == 5) ? CTX_MENU : CTX_SCENE;
+            if (want != layout.context) {
+                layout.context = want;
+                relayout();
+            }
+            dlc_menu.set_confirm_binding(s.keys[C_A], s.pad[C_A]);
+        }
+        while (SDL_PollEvent(&e)) {
             if ((e.type >= SDL_EVENT_WINDOW_FIRST && e.type <= SDL_EVENT_WINDOW_LAST) ||
                 e.type == SDL_EVENT_RENDER_TARGETS_RESET)
                 redraw_requested = true;
-""")
+            if (game_menu.handle_event(e, in_level_state)) {
+                redraw_requested = true;
+                continue;
+            }
+            if (game_menu.handle_fps_event(e, int(layout.w), int(layout.h))) {
+                redraw_requested = true;
+                continue;
+            }
+            switch (e.type){""")
+    source = source.replace(
+        """            if (game_menu.handle_event(e, in_level_state)) {
+                redraw_requested = true;
+                continue;
+            }
+            if (game_menu.handle_fps_event(e, int(layout.w), int(layout.h))) {
+                redraw_requested = true;
+                continue;
+            }""",
+        """            if (dlc_menu.modal_open() && dlc_menu.handle_event(e, int(layout.w), int(layout.h), false)) {
+                redraw_requested = true;
+                continue;
+            }
+            if (game_menu.handle_event(e, in_level_state)) {
+                redraw_requested = true;
+                continue;
+            }
+            if (game_menu.handle_fps_event(e, int(layout.w), int(layout.h))) {
+                redraw_requested = true;
+                continue;
+            }
+            if (dlc_menu.handle_event(e, int(layout.w), int(layout.h), game_menu.visible())) {
+                redraw_requested = true;
+                continue;
+            }""")
+    source = source.replace(
+        """        Input in;
+        in.buttons = keyboard_buttons(SDL_GetKeyboardState(nullptr), in.circle_x, in.circle_y);
+        for (SDL_Gamepad *g : pads) in.buttons |= gamepad_buttons(g, in.circle_x, in.circle_y);""",
+        """        if (game_menu.open() && !pads.empty() && game_menu.tick(pads.front()))
+            redraw_requested = true;
+        Input in;
+        if (game_menu.open() || dlc_menu.blocks_input()) {
+            suppress_game_input = true;
+        } else {
+            Input raw;
+            raw.buttons = keyboard_buttons(SDL_GetKeyboardState(nullptr), raw.circle_x, raw.circle_y);
+            for (SDL_Gamepad *g : pads) raw.buttons |= gamepad_buttons(g, raw.circle_x, raw.circle_y);
+            if (game_id == "nsmb2") dlc_menu.filter_game_input(raw.buttons, raw.circle_x, raw.circle_y);
+            if (!suppress_game_input) {
+                in = raw;
+            } else if (!game_menu.visible() && raw.buttons == 0 && raw.circle_x == 0 && raw.circle_y == 0) {
+                // The menu is fully closed and every mapped key and controller input used
+                // by it is released: resume game input without leaking presses into the game.
+                suppress_game_input = false;
+            }
+        }""")
+    source = source.replace(
+        """            if (layout.touch_at(lx, ly, tx, ty)) {
+                in.touching = true;
+                in.touch_x = uint16_t(tx), in.touch_y = uint16_t(ty);
+            }""",
+        """            if (layout.touch_at(lx, ly, tx, ty) &&
+                !(game_id == "nsmb2" && dlc_menu.blocks_touch(lx, ly, layout.w, layout.h))) {
+                in.touching = true;
+                in.touch_x = uint16_t(tx), in.touch_y = uint16_t(ty);
+            }""")
+    source = source.replace(
+        """            if (layout.touch_at(lx, ly, tx, ty) &&
+                !(game_id == "nsmb2" && dlc_menu.blocks_touch(lx, ly, layout.w, layout.h))) {
+                in.touching = true;
+                in.touch_x = uint16_t(tx), in.touch_y = uint16_t(ty);
+            }
+        }""",
+        """            if (layout.touch_at(lx, ly, tx, ty) &&
+                !(game_id == "nsmb2" && dlc_menu.blocks_touch(lx, ly, layout.w, layout.h))) {
+                in.touching = true;
+                in.touch_x = uint16_t(tx), in.touch_y = uint16_t(ty);
+            }
+        }
+        if (game_id == "nsmb2") dlc_menu.apply_world_input(in.buttons, in.touching, in.touch_x, in.touch_y);""")
     source = source.replace(
         """        {
             std::lock_guard lk(frame_lock);
             for (int i = 0; i < 2; i++) {""",
-        """        const bool show_overlay = !message.empty() && SDL_GetTicks() < message_until;
+        """        int theme_effect = 0;
+        if (game_id == "nsmb2") {
+            const uint32_t scene_word = mem::is_committed(0x005EE930) ? mem::read32(0x005EE930) : 0;
+            const uint16_t scene_id_now = uint16_t(scene_word >> 16);
+            static uint16_t logged_scene = 0xFFFF;
+            if (scene_id_now != logged_scene) {
+                logged_scene = scene_id_now;
+                LOG("nsmb2: scene %u", unsigned(scene_id_now));
+            }
+            theme_effect = s.theme == THEME_ANIME ? 1 : 0;
+            pica::gpu::set_anime_lucky(s.theme == THEME_ANIME);
+        }
+        const float theme_time = float(SDL_GetTicks()) * 0.001f;
+        const bool show_overlay = game_menu.visible() || (!message.empty() && SDL_GetTicks() < message_until);
         {
             std::unique_lock lk(frame_lock);
             if (!lcd_present_pending && !redraw_requested && show_overlay == overlay_was_visible) {
-                // Wake on the guest's next scanout. Revisit input and window events even when it is idle.
-                frame_ready.wait_for(lk, std::chrono::milliseconds(4), [] { return lcd_present_pending; });
-                continue;
+                if (!game_menu.animating()) {
+                    // Wake on the guest's next scanout. Revisit input and window events even when it is idle.
+                    frame_ready.wait_for(lk, std::chrono::milliseconds(4), [] { return lcd_present_pending; });
+                    continue;
+                }
+                // The menu animates while the guest is paused, so keep drawing frames. Cap
+                // them at about 60 a second, but add no delay when presentation is slower.
+                lk.unlock();
+                const Uint64 menu_interval = SDL_NS_PER_SECOND / 60;
+                const Uint64 menu_now = SDL_GetTicksNS();
+                if (last_present_ns != 0 && menu_now < last_present_ns + menu_interval)
+                    SDL_DelayNS(last_present_ns + menu_interval - menu_now);
+                lk.lock();
+            }
+            // Software limit when vsync is off. Waiting after the newest guest frame
+            // arrives shows that frame and merges frames that arrive while waiting, so
+            // a 30 cap shows 30 frames a second.
+            if (!s.vsync && s.fps_limit > 0 && last_present_ns != 0) {
+                const Uint64 interval = Uint64(SDL_NS_PER_SECOND) / Uint64(s.fps_limit);
+                const Uint64 now = SDL_GetTicksNS();
+                if (now < last_present_ns + interval) {
+                    const Uint64 wait_ns = last_present_ns + interval - now;
+                    lk.unlock();
+                    SDL_DelayNS(wait_ns);
+                    lk.lock();
+                }
             }
             lcd_present_pending = false;
             redraw_requested = false;
@@ -223,12 +435,57 @@ std::vector<SDL_GPUTexture *> retired_gpu_frames;""")
             }
             retired_gpu_frames.clear();
             for (int i = 0; i < 2; i++) {""")
-    source = source.replace("        if (!message.empty() && SDL_GetTicks() < message_until) {",
-                            "        if (show_overlay) {")
+    source = source.replace(
+        "        if (s.single_screen && s.smart_layout) {",
+        "        if (s.single_screen && s.smart_layout && game_id != \"nsmb2\") {",
+    )
+    # NSMB2 is always single-screen on the first screen: its layout hotkeys would only
+    # change settings it ignores, so leave them out and say why for F5.
+    for hotkey in ("F9) s.single_screen = !s.single_screen, relayout();",
+                   "TAB) s.swap_screens = !s.swap_screens, relayout();",
+                   "F8) s.picture_in_picture = !s.picture_in_picture, relayout();",
+                   "F6) s.smart_layout = !s.smart_layout, relayout();"):
+        source = source.replace("                if (e.key.scancode == SDL_SCANCODE_" + hotkey,
+                                "                if (game_id != \"nsmb2\" && e.key.scancode == SDL_SCANCODE_" + hotkey)
+    source = source.replace(
+        "                if (e.key.scancode == SDL_SCANCODE_F5) { // the next layout for this kind of scene, in this game\n",
+        "                if (e.key.scancode == SDL_SCANCODE_F5) { // the next layout for this kind of scene, in this game\n"
+        "                    if (game_id == \"nsmb2\") {\n"
+        "                        show_message(\"NSMB2 always uses the first screen\");\n"
+        "                    } else ",
+    )
+    source = source.replace(
+        "                if (e.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK) s.swap_screens = !s.swap_screens, relayout();",
+        "                if (game_id != \"nsmb2\" && e.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK)\n"
+        "                    s.swap_screens = !s.swap_screens, relayout();",
+    )
+    source = source.replace(
+        "        if (!message.empty() && SDL_GetTicks() < message_until) {",
+        "        if (game_id == \"nsmb2\" && in_level_state)\n"
+        "            level_theme_overlay.render(renderer, int(layout.w), int(layout.h), s.theme);\n"
+        "        status_hud.update();\n"
+        "        status_hud.render(renderer, int(layout.w), int(layout.h), s.theme, s.show_fps, measured_fps);\n"
+        "        game_menu.set_fps(measured_fps);\n"
+        "        game_menu.render(int(layout.w), int(layout.h), !status_hud.in_level());\n"
+        "        if (!message.empty() && SDL_GetTicks() < message_until) {")
     source = source.replace(
         "        SDL_RenderPresent(renderer); // paced by vsync",
         """        const uint64_t present_start = log_presentation ? SDL_GetTicksNS() : 0;
         const bool presented = SDL_RenderPresent(renderer);
+        const Uint64 present_done_ns = SDL_GetTicksNS();
+        if (last_present_ns != 0 && present_done_ns - last_present_ns > 250 * SDL_NS_PER_MS) {
+            // After a stop (for example an in-level pause), start a fresh measuring window.
+            fps_window_ns = present_done_ns;
+            fps_window_frames = 0;
+        }
+        last_present_ns = present_done_ns;
+        fps_window_frames++;
+        if (present_done_ns - fps_window_ns >= 500 * SDL_NS_PER_MS) {
+            measured_fps = float(double(fps_window_frames) * double(SDL_NS_PER_SECOND) /
+                                 double(present_done_ns - fps_window_ns));
+            fps_window_ns = present_done_ns;
+            fps_window_frames = 0;
+        }
         if (log_presentation) {
             const uint64_t now = SDL_GetTicksNS();
             longest_present = std::max(longest_present, now - present_start);
@@ -247,6 +504,73 @@ std::vector<SDL_GPUTexture *> retired_gpu_frames;""")
                        (!presented && std::strstr(SDL_GetError(), "VK_ERROR_DEVICE_LOST"))))
             fatal("Vulkan device lost during presentation (VK_ERROR_DEVICE_LOST). "
                   "Set gpu_renderer=0 in userdata/settings.ini to retry with Direct3D 11.");""",
+    )
+    # Floating FPS counter, free HUD native cover and theme post-processing.
+    source = source.replace(
+        """        if (game_id == "nsmb2" && in_level_state)
+            level_theme_overlay.render(renderer, int(layout.w), int(layout.h), s.theme);
+        status_hud.update();
+        status_hud.render(renderer, int(layout.w), int(layout.h), s.theme, s.show_fps, measured_fps);
+        game_menu.set_fps(measured_fps);
+        game_menu.render(int(layout.w), int(layout.h), !status_hud.in_level());""",
+        """        status_hud.update();
+        if (game_id == "nsmb2" && in_level_state) {
+            if (status_hud.in_level() && main_frame_tex)
+                status_hud.hide_native_hud(renderer, main_frame_tex, main_frame_src, int(layout.w), int(layout.h));
+            level_theme_overlay.render(renderer, int(layout.w), int(layout.h), s.theme);
+        }
+        status_hud.render(renderer, int(layout.w), int(layout.h), s.theme);
+        dlc_menu.render(renderer, int(layout.w), int(layout.h));
+        game_menu.set_fps(measured_fps);
+        game_menu.render(int(layout.w), int(layout.h));""",
+    )
+    source = source.replace(
+        """                if (gpu_frame[i]) { // shown directly; just track its size for the layout
+                    float logical = float(frame_width[i]) * SCREEN_HEIGHT / float(frame_height[i]);
+                    if (i == 0 && logical != layout.top_width) layout.top_width = logical, relayout();
+                    shown_gpu[i] = gpu_texture(gpu_frame[i], frame_width[i], frame_height[i]);
+                    frame_dirty[i] = false;
+                    continue;
+                }""",
+        """                if (gpu_frame[i]) { // shown directly; just track its size for the layout
+                    float logical = float(frame_width[i]) * SCREEN_HEIGHT / float(frame_height[i]);
+                    if (i == 0 && logical != layout.top_width) layout.top_width = logical, relayout();
+                    SDL_GPUTexture *display_frame = gpu_frame[i];
+                    int display_w = frame_width[i], display_h = frame_height[i];
+                    if (theme_effect && device) {
+                        if (SDL_GPUTexture *fx = theme_postfx.apply(device, display_frame, frame_width[i], frame_height[i],
+                                                                    theme_effect, theme_time, &display_w, &display_h))
+                            display_frame = fx;
+                    }
+                    shown_gpu[i] = gpu_texture(display_frame, display_w, display_h);
+                    frame_dirty[i] = false;
+                    continue;
+                }""",
+    )
+    source = source.replace(
+        """                SDL_UpdateTexture(textures[i], nullptr, frames[i].data(), frame_width[i] * 4);
+                frame_dirty[i] = false;""",
+        """                if (theme_effect)
+                    theme_postfx_cpu(frames[i].data(), frame_width[i], frame_height[i], theme_effect, theme_time);
+                SDL_UpdateTexture(textures[i], nullptr, frames[i].data(), frame_width[i] * 4);
+                frame_dirty[i] = false;""",
+    )
+    source = source.replace(
+        """        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+        SDL_RenderClear(renderer);
+        for (int i : {layout.first, 1 - layout.first}) {""",
+        """        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+        SDL_RenderClear(renderer);
+        SDL_Texture *main_frame_tex = nullptr;
+        SDL_FRect main_frame_src{};
+        for (int i : {layout.first, 1 - layout.first}) {""",
+    )
+    source = source.replace(
+        """            SDL_SetTextureAlphaModFloat(t, layout.alpha[i]);
+            SDL_RenderTexture(renderer, t, &src, &layout.rect[i]);""",
+        """            SDL_SetTextureAlphaModFloat(t, layout.alpha[i]);
+            if (i == 0) { main_frame_tex = t; main_frame_src = src; }
+            SDL_RenderTexture(renderer, t, &src, &layout.rect[i]);""",
     )
     return source
 
@@ -613,6 +937,109 @@ void submit_commands(SDL_GPUCommandBuffer *cmd) {
         "    for (auto &l : surface_loads) reloaded.push_back(l.surface);",
         "    if (interp_this) for (auto &l : surface_loads) reloaded.push_back(l.surface);",
     )
+    # Anime theme lucky block: redraw the 24x24 question-block tile in the 1024 tile atlases.
+    source = source.replace(
+        "SDL_GPUTexture *texture_for(const Texture &t) {",
+        r'''static std::atomic<bool> anime_lucky_blocks{false};
+static std::atomic<uint32_t> anime_lucky_generation{0};
+
+// Normal-style lucky block, redesigned: warm gold beveled block with a bold
+// cream question mark and no themed colors.
+static void anime_lucky_pixel(int x, int y, uint8_t *o) {
+    const float fx = float(x) + 0.5f, fy = float(y) + 0.5f;
+    const float hw = 11.5f, hh = 11.5f, rad = 2.7f;
+    const float qx = std::fabs(fx - 12.0f) - (hw - rad);
+    const float qy = std::fabs(fy - 12.0f) - (hh - rad);
+    const float d = std::sqrt(std::max(qx, 0.0f) * std::max(qx, 0.0f) + std::max(qy, 0.0f) * std::max(qy, 0.0f)) +
+                    std::min(std::max(qx, qy), 0.0f) - rad;
+    if (d > 0.55f) { o[0] = o[1] = o[2] = o[3] = 0; return; }
+    int r, g, b;
+    if (d > -1.5f) {
+        r = 86; g = 46; b = 10; // dark brown outline
+    } else if (d > -2.7f) {
+        const float light = std::clamp(0.5f + ((12.0f - fx) + (12.0f - fy)) / 30.0f, 0.0f, 1.0f);
+        r = int(204.0f + (255.0f - 204.0f) * light);
+        g = int(112.0f + (216.0f - 112.0f) * light);
+        b = int(14.0f + (76.0f - 14.0f) * light);
+    } else {
+        const float t = std::clamp((fy - 2.0f) / 20.0f, 0.0f, 1.0f);
+        r = int(255.0f + (244.0f - 255.0f) * t);
+        g = int(220.0f + (160.0f - 220.0f) * t);
+        b = int(84.0f + (24.0f - 84.0f) * t);
+        const float sheen = std::clamp(1.0f - (fx + fy - 7.0f) / 28.0f, 0.0f, 1.0f);
+        r = std::min(255, r + int(12.0f * sheen));
+        g = std::min(255, g + int(16.0f * sheen));
+        b = std::min(255, b + int(22.0f * sheen));
+        // Bold question mark, 10x15 pixels, centered on the block face.
+        static const char *Q[15] = {
+            "..######..", ".########.", "###....###", "##......##", "........##",
+            ".......###", "......###.", ".....###..", "....###...", "....##....",
+            "....##....", "..........", "....##....", "....##....", "....##...."};
+        auto qfill = [](int px, int py) {
+            if (px < 7 || px >= 17 || py < 4 || py >= 19) return false;
+            return Q[py - 4][px - 7] == '#';
+        };
+        if (qfill(x, y)) {
+            const float qt = std::clamp(float(y - 4) / 14.0f, 0.0f, 1.0f);
+            r = 255; g = int(253.0f - 8.0f * qt); b = int(240.0f - 26.0f * qt);
+        } else {
+            bool near = false;
+            for (int dy = -1; dy <= 1 && !near; dy++)
+                for (int dx = -1; dx <= 1; dx++)
+                    if (qfill(x + dx, y + dy)) { near = true; break; }
+            if (near) { r = 126; g = 62; b = 10; }
+        }
+    }
+    o[0] = uint8_t(std::clamp(r, 0, 255));
+    o[1] = uint8_t(std::clamp(g, 0, 255));
+    o[2] = uint8_t(std::clamp(b, 0, 255));
+    o[3] = 255;
+}
+
+static void anime_lucky_patch(uint32_t w, uint32_t h, uint8_t *rgba) {
+    if (w != 1024 || h != 1024 || !rgba) return;
+    // The yellow question-block tile is at PNG x=384..407, y=712..735; the
+    // decoder stores rows bottom-up, so it lives at buffer rows 288..311.
+    const size_t stride = size_t(w) * 4;
+    uint8_t *tile = rgba + (size_t(288) * size_t(w) + 384) * 4;
+    double sr = 0, sg = 0, sb = 0;
+    int n = 0;
+    for (int y = 0; y < 24; y++) {
+        for (int x = 0; x < 24; x++) {
+            const uint8_t *p = tile + size_t(y) * stride + size_t(x) * 4;
+            if (p[3] < 160) continue;
+            sr += p[0]; sg += p[1]; sb += p[2];
+            n++;
+        }
+    }
+    if (n < 300 || sr / n < 150.0 || sg / n < 105.0 || sb / n > 135.0 || sg / n < sb / n + 40.0) return;
+    for (int by = 0; by < 24; by++) {
+        for (int x = 0; x < 24; x++) {
+            uint8_t px[4];
+            anime_lucky_pixel(x, by, px);
+            std::memcpy(tile + size_t(by) * stride + size_t(x) * 4, px, 4);
+        }
+    }
+}
+
+SDL_GPUTexture *texture_for(const Texture &t) {
+    const uint32_t lucky_gen = anime_lucky_generation.load(std::memory_order_relaxed);
+    static uint32_t lucky_gen_done = 0;
+    if (lucky_gen != lucky_gen_done) {
+        lucky_gen_done = lucky_gen;
+        for (auto &entry : textures) entry.second.hash = 0;
+    }''')
+    source = source.replace(
+        "} // namespace\n\nbool init(SDL_GPUDevice *device) {",
+        "} // namespace\n\nvoid set_anime_lucky(bool on) {\n"
+        "    if (anime_lucky_blocks.exchange(on, std::memory_order_relaxed) != on)\n"
+        "        anime_lucky_generation.fetch_add(1, std::memory_order_relaxed);\n"
+        "}\n\nbool init(SDL_GPUDevice *device) {")
+    source = source.replace(
+        "        dump_hd(t, h, u.rgba);",
+        "        if (anime_lucky_blocks.load(std::memory_order_relaxed))\n"
+        "            anime_lucky_patch(t.width, t.height, u.rgba.data());\n"
+        "        dump_hd(t, h, u.rgba);")
     source = reuse_upload_buffer(source)
     return source.replace("int32_t(hs), int32_t(vs), 0}}",
                           "int32_t(hs), int32_t(vs), (int(source_row) + src->margin) * scale}}").replace(
@@ -1025,7 +1452,7 @@ def applets(source):
         case 0x004B:""")
 
 
-def prepare(upstream, output):
+def prepare(upstream, output, generated):
     for directory in ("src", "include"):
         shutil.copytree(upstream / directory, output / directory, dirs_exist_ok=True)
     src = output / "src"
@@ -1037,19 +1464,60 @@ def prepare(upstream, output):
         "void finish_scanout(const std::vector<SDL_GPUTexture *> &retired);\n\n// queues `frames` stereo"))
     edit(src / "video/gpu/gpu.h", lambda source: source.replace(
         "#include <cstdint>", "#include <cstdint>\n#include <vector>").replace(
-        "SDL_GPUTexture *lcd_frame(", "std::vector<SDL_GPUTexture *> take_retired_scanouts();\nSDL_GPUTexture *lcd_frame("))
+        "SDL_GPUTexture *lcd_frame(", "std::vector<SDL_GPUTexture *> take_retired_scanouts();\nSDL_GPUTexture *lcd_frame(").replace(
+        "bool active();", "bool active();\n// Anime theme: recolor the lucky (question) block tile in the tile atlases.\nvoid set_anime_lucky(bool on);"))
     edit(src / "frontend/games.h", lambda source: source.replace(
         'inline constexpr KnownDump KNOWN_DUMPS[] = {',
         'inline constexpr KnownDump KNOWN_DUMPS[] = {\n'
         '    {0x000400000007AF00, "nsmb2", "", "NewSuperMarioBros2", Region::EUR},'))
     edit(src / "platform.cpp", platform)
+    edit(src / "video/widescreen.cpp", lambda source: source.replace(
+        "void set_resolution_scale(int s) { requested_scale = s < 1 ? 1 : s > 4 ? 4 : s; }",
+        "void set_resolution_scale(int s) { requested_scale = s < 1 ? 1 : s > 32 ? 32 : s; }"))
     edit(src / "frontend/settings.h", lambda source: source.replace(
         "    int volume = 100;", "    int volume = 25;"))
     edit(src / "frontend/settings.cpp", lambda source: source.replace(
         'else if (k == "volume") volume = std::atoi(v.c_str());',
         'else if (k == "volume") volume = std::clamp(std::atoi(v.c_str()), 0, 100);').replace(
         'else if (k == "language") language = std::clamp(std::atoi(v.c_str()), 1, 5);',
-        'else if (k == "language") language = std::atoi(v.c_str());'))
+        'else if (k == "language") language = std::atoi(v.c_str());').replace(
+        'else if (k == "resolution") resolution = std::atoi(v.c_str());',
+        'else if (k == "resolution") resolution = std::clamp(std::atoi(v.c_str()), 1, 32);'))
+    edit(src / "frontend/settings.h", lambda source: source.replace(
+        "    bool widescreen = false, fullscreen = false, vsync = true;",
+        "    bool widescreen = false, fullscreen = false, vsync = true;\n"
+        "    int fps_limit = 0; // presentation cap when vsync is off; 0 means uncapped\n"
+        "    bool show_fps = false; // draw the measured frame rate in the corner"))
+    edit(src / "frontend/settings.cpp", lambda source: source.replace(
+        '        else if (k == "vsync") vsync = b;',
+        '        else if (k == "vsync") vsync = b;\n'
+        '        else if (k == "fps_limit") fps_limit = std::clamp(std::atoi(v.c_str()), 0, 1000);\n'
+        '        else if (k == "show_fps") show_fps = b;').replace(
+        r'''      << "vsync=" << vsync << "\n"''',
+        r'''      << "vsync=" << vsync << "\n"
+      << "fps_limit=" << fps_limit << "\n"
+      << "show_fps=" << show_fps << "\n"'''))
+    edit(src / "frontend/settings.h", lambda source: source.replace(
+        "    bool show_fps = false; // draw the measured frame rate in the corner",
+        "    bool show_fps = false; // draw the measured frame rate in the corner\n"
+        "    float fps_x = 0.5f, fps_y = 0.5f; // floating FPS counter centre, 0..1 of the screen\n"
+        "    int theme = 0; // level theme: 0 normal, 1 anime"))
+    edit(src / "frontend/settings.cpp", lambda source: source.replace(
+        '        else if (k == "show_fps") show_fps = b;',
+        '        else if (k == "show_fps") show_fps = b;\n'
+        '        else if (k == "fps_x") fps_x = std::clamp(float(std::atof(v.c_str())), 0.0f, 1.0f);\n'
+        '        else if (k == "fps_y") fps_y = std::clamp(float(std::atof(v.c_str())), 0.0f, 1.0f);\n'
+        '        else if (k == "theme") { const int t = std::atoi(v.c_str()); theme = (t == 1 || t == 3 || t == 7) ? 1 : 0; }').replace(
+        r'''      << "show_fps=" << show_fps << "\n"''',
+        r'''      << "show_fps=" << show_fps << "\n"
+      << "fps_x=" << fps_x << "\n"
+      << "fps_y=" << fps_y << "\n"
+      << "theme=" << theme << "\n"'''))
+    edit(src / "memory.cpp", lambda source: source.replace(
+        "bool is_committed(uint32_t addr) { return committed->test(addr / PAGE); }",
+        "bool is_committed(uint32_t addr) { return committed && committed->test(addr / PAGE); }").replace(
+        "void init() {\n#ifdef _WIN32",
+        "void init() {\n    if (recomp_mem) return;\n#ifdef _WIN32"))
     edit(src / "hle/cfg.cpp", lambda source: source.replace(
         '    default: return 110; // United Kingdom',
         '    case 8: return 94;  // Netherlands\n'
@@ -1138,14 +1606,28 @@ inline uint32_t fb_bpp(uint32_t format)"""))
             content = path.read_text(encoding="utf-8")
             if "YW2_" in content:
                 path.write_text(content.replace("YW2_", "NSMB2_"), encoding="utf-8")
+    # New Game checks the save slot's "opening seen" flag before requesting
+    # scene 6 (the opening cutscene). Take the game's own seen path so New Game
+    # requests the world map (scene 18) directly.
+    edit(generated / "recomp_0024.c", lambda source: source.replace(
+        """    /* 0024aa1c: beq 0x24aa4c */
+    if (ctx->z) {
+        goto L_0024aa4c;
+    }""",
+        """    /* 0024aa1c: beq 0x24aa4c */
+    // NSMB2 Remastered: skip the opening cutscene and go to the world map.
+    if (0 && ctx->z) {
+        goto L_0024aa4c;
+    }"""))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("upstream", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("generated", type=Path)
     args = parser.parse_args()
-    prepare(args.upstream, args.output)
+    prepare(args.upstream, args.output, args.generated)
 
 
 

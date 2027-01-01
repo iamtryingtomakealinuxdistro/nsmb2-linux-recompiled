@@ -91,6 +91,26 @@ wine NewSuperMarioBros2.exe --verify-sort-callback NSMB2-EUR.cxi # recompiled so
 
 All four pass with the toolchain this repository pins.
 
+## AppImage
+
+```bash
+./make_appimage.sh                       # after ./build.sh
+./work/appimage/NewSuperMarioBros2-x86_64.AppImage
+```
+
+The script packs the game, `SDL3.dll`, `mii.romfs`, `shared-font.bcfnt` and the licences into
+`work/appimage/AppDir`, then runs `appimagetool` (downloaded once to `work/AppImageKit` with a
+pinned SHA-256, or uses one on your `PATH`). It never copies `NSMB2-EUR.cxi` or `userdata/`, and
+stops if a ROM or save folder is found in the staging folder.
+
+On first launch the game shows a popup asking for your decrypted European ROM (`NSMB2-EUR.cxi`,
+`.3ds`, `.cci` or `.cxi`); the path is saved under the AppImage's data folder
+(`~/.local/share/nsmb2-recompiled`, or `NSMB2_DATA_DIR`), together with saves, settings and the
+Wine prefix. The AppImage runs the Windows game through Wine if one is found (system `wine`
+or `wine64`, or a bundled `usr/bin/wine` inside the AppDir). If not, it falls back to Proton
+(`PROTONPATH`, `~/.local/share/Steam/compatibilitytools.d/*/proton`, or `proton` on `PATH`) and
+keeps its data in `proton-data` in the same folder. If neither is installed it shows an error.
+
 ## Rebuilding and cleaning
 
 ```bash

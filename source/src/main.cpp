@@ -6,6 +6,7 @@
 #include "log.h"
 #include "memory.h"
 #include "platform.h"
+#include "rom_prompt.h"
 #include "save_storage.h"
 #include "video/internal.h"
 
@@ -15,11 +16,12 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <string_view>
 
@@ -39,58 +41,84 @@ std::string utf8_path(const std::filesystem::path &path) {
     return std::string(utf8.begin(), utf8.end());
 }
 
-std::filesystem::path pick_cartridge() {
-    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) fatal("%s\n\n%s", cartridge_required, SDL_GetError());
+std::filesystem::path settings_file() {
+    return platform::data_dir() / "settings.ini";
+}
 
-    static SDL_DialogFileFilter filters[] = {
-        {"European ROM (*.3ds, *.cci, *.cxi)", "3ds;cci;cxi"}
-    };
-    const SDL_PropertiesID props = SDL_CreateProperties();
-    if (!props ||
-        !SDL_SetPointerProperty(props, SDL_PROP_FILE_DIALOG_FILTERS_POINTER, filters) ||
-        !SDL_SetNumberProperty(props, SDL_PROP_FILE_DIALOG_NFILTERS_NUMBER, 1) ||
-        !SDL_SetStringProperty(props, SDL_PROP_FILE_DIALOG_TITLE_STRING,
-                               "Select a decrypted European ROM (.3ds, .cci, .cxi)")) {
-        fatal("Could not configure the ROM selector: %s", SDL_GetError());
-    }
+std::string settings_text() {
+    std::ifstream input(settings_file());
+    return std::string((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+}
 
-    std::filesystem::path image;
-    for (;;) {
-        struct Selection {
-            std::atomic<bool> done{false};
-            std::string path, error;
-            bool failed = false;
-        } selection;
-        SDL_ShowFileDialogWithProperties(SDL_FILEDIALOG_OPENFILE, [](void *userdata, const char *const *files, int) {
-            auto &result = *static_cast<Selection *>(userdata);
-            if (!files) {
-                result.failed = true;
-                result.error = SDL_GetError();
-            } else if (*files) {
-                result.path = *files;
+// The European cartridge image chosen on an earlier launch, if it is still there.
+std::filesystem::path remembered_cartridge() {
+    std::error_code error;
+    const std::string text = settings_text();
+    for (size_t start = 0; start < text.size();) {
+        size_t end = text.find('\n', start);
+        if (end == std::string::npos) end = text.size();
+        std::string line = text.substr(start, end - start);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("game_path=", 0) == 0) {
+            const std::string value = line.substr(10);
+            if (!value.empty()) {
+                const auto path = std::filesystem::u8path(value);
+                if (std::filesystem::is_regular_file(path, error) && peek_program_id(path) == europe_title)
+                    return path;
             }
-            result.done.store(true, std::memory_order_release);
-        }, &selection, props);
-        while (!selection.done.load(std::memory_order_acquire)) {
-            SDL_PumpEvents();
-            SDL_Delay(16);
         }
-        if (selection.failed) fatal("%s\n\nFile picker: %s", cartridge_required, selection.error.c_str());
-        if (selection.path.empty()) break;
-
-        image = std::filesystem::u8path(selection.path);
-        const auto extension = image.extension().wstring();
-        if ((_wcsicmp(extension.c_str(), L".3ds") == 0 ||
-             _wcsicmp(extension.c_str(), L".cci") == 0 ||
-             _wcsicmp(extension.c_str(), L".cxi") == 0) &&
-            peek_program_id(image) == europe_title)
-            break;
-        image.clear();
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Unsupported ROM", cartridge_required, nullptr);
+        start = end + 1;
     }
-    SDL_DestroyProperties(props);
-    SDL_QuitSubSystem(SDL_INIT_VIDEO);
-    return image;
+    return {};
+}
+
+// Keep the chosen cartridge image in settings.ini so later launches start
+// straight into the game instead of asking again.
+void remember_cartridge(const std::filesystem::path &rom) {
+    const auto utf8 = rom.u8string();
+    const std::string value(utf8.begin(), utf8.end());
+    const std::string input = settings_text();
+    std::string output;
+    bool replaced = false;
+    for (size_t start = 0; start < input.size();) {
+        size_t end = input.find('\n', start);
+        if (end == std::string::npos) end = input.size();
+        std::string line = input.substr(start, end - start);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.rfind("game_path=", 0) == 0) {
+            output += "game_path=" + value + "\n";
+            replaced = true;
+        } else {
+            output += line;
+            output += "\n";
+        }
+        start = end + 1;
+    }
+    if (!replaced) output += "game_path=" + value + "\n";
+    // Write beside the original and swap it in, so a failed write never leaves
+    // a cut-off settings.ini behind.
+    auto pending = settings_file();
+    pending += ".tmp";
+    {
+        std::ofstream file(pending, std::ios::trunc);
+        file << output;
+    }
+    if (!MoveFileExW(pending.wstring().c_str(), settings_file().wstring().c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        std::error_code error;
+        std::filesystem::remove(pending, error);
+        std::ofstream file(settings_file(), std::ios::trunc);
+        file << output;
+    }
+}
+
+bool valid_cartridge(const std::filesystem::path &image);
+
+// First-launch prompt: asks for the player's own European cartridge image.
+std::filesystem::path pick_cartridge() {
+    const std::string chosen = rom_prompt::show(valid_cartridge);
+    if (chosen.empty()) return {};
+    LOG("startup: selected ROM %s", chosen.c_str());
+    return std::filesystem::u8path(chosen);
 }
 
 LONG WINAPI report_access_violation(EXCEPTION_POINTERS *info) {
@@ -123,17 +151,27 @@ constexpr std::array<uint8_t, 32> expected_code = {
     0x53, 0x08, 0x75, 0xb0, 0x2a, 0x66, 0x07, 0x0f, 0xc0, 0xaf, 0x25, 0xfe, 0x88, 0xe9, 0x8c, 0x94,
 };
 
+bool code_supported(const std::vector<uint8_t> &code) {
+    if (code.size() != 0x503000) return false;
+    std::array<uint8_t, 32> hash{};
+    const auto status = BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, const_cast<PUCHAR>(code.data()),
+                                   static_cast<ULONG>(code.size()), hash.data(), static_cast<ULONG>(hash.size()));
+    return status >= 0 && hash == expected_code;
+}
+
+// True for a decrypted European original-revision image (.3ds, .cci or .cxi).
+bool valid_cartridge(const std::filesystem::path &image) {
+    if (peek_program_id(image) != europe_title) return false;
+    open_dump(image);
+    return code_supported(dump().code());
+}
+
 GameImage load(const char *path) {
     const auto image = std::filesystem::u8path(path);
     if (peek_program_id(image) != europe_title)
         fatal("%s\n\nSelected file: %s", cartridge_required, path);
     open_dump(image);
-    const auto &code = dump().code();
-    if (code.size() != 0x503000) fatal("%s", cartridge_required);
-    std::array<uint8_t, 32> hash{};
-    const auto status = BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, const_cast<PUCHAR>(code.data()),
-                                   static_cast<ULONG>(code.size()), hash.data(), static_cast<ULONG>(hash.size()));
-    if (status < 0 || hash != expected_code) fatal("%s", cartridge_required);
+    if (!code_supported(dump().code())) fatal("%s", cartridge_required);
     mem::init();
     return load_game();
 }
@@ -300,10 +338,12 @@ int wmain(int argc, wchar_t **argv) {
     } else {
         image = directory / "NSMB2-EUR.cxi";
         if (!std::filesystem::is_regular_file(image)) image = directory / ".." / "extracted" / "NSMB2-EUR.cxi";
+        if (!std::filesystem::is_regular_file(image)) image = remembered_cartridge();
         if (!std::filesystem::is_regular_file(image)) {
             if (std::getenv("NSMB2_NO_DIALOG")) fatal("%s", cartridge_required);
             image = pick_cartridge();
             if (image.empty()) return 0;
+            remember_cartridge(image);
         }
     }
     const auto path = utf8_path(image);

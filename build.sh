@@ -70,8 +70,12 @@ done
 python3 -c 'import PIL' 2>/dev/null || { echo "missing Python package: Pillow (pip install pillow)" >&2; exit 1; }
 python3 -c 'import png' 2>/dev/null || { echo "missing Python package: pypng (pip install pypng)" >&2; exit 1; }
 cmake_ver=$(cmake --version | head -1 | awk '{print $3}')
-[[ ${cmake_ver%%.*} -ge 3 ]] && [[ $(echo "$cmake_ver" | cut -d. -f2) -ge 24 ]] || {
-  echo "CMake 3.24 or newer is required (found $cmake_ver)" >&2; exit 1; }
+cmake_maj=$(echo "$cmake_ver" | cut -d. -f1)
+cmake_min=$(echo "$cmake_ver" | cut -d. -f2)
+if [[ -z "$cmake_maj" || -z "$cmake_min" ]] || { [[ "$cmake_maj" -eq 3 && "$cmake_min" -lt 24 ]] || [[ "$cmake_maj" -lt 3 ]]; }; then
+  echo "CMake 3.24 or newer is required (found $cmake_ver)" >&2
+  exit 1
+fi
 
 stage 0.02 "1/8 sources and pinned dependencies"
 # The project source comes from the official release archive: its "source" folder is a newer
@@ -118,6 +122,13 @@ if [[ ! -e $SRC/CMakeLists.txt ]]; then
       echo "could not find source/ in the release archive" >&2; exit 1; }
     cp -a "$src_dir" "$SRC"
   fi
+fi
+# Refresh the project files in WORK from this repository's source/. The block above
+# creates WORK/source only once, so later edits in source/ would otherwise never reach
+# the compiler. build/, extracted/, generated/ and logs/ in WORK are kept.
+if [[ -e $HERE/source/CMakeLists.txt && -e $SRC/CMakeLists.txt ]]; then
+  ( cd "$HERE/source" && tar -cf - --exclude=./build --exclude=./extracted --exclude=./generated --exclude=./logs . ) \
+    | tar -xf - -C "$SRC"
 fi
 mkdir -p "$UP" "$TC" "$SRC/extracted" "$SRC/build/tools" "$SRC/logs"
 bash "$HERE/scripts/fetch-deps.sh" "$UP" "$TC"
@@ -231,7 +242,7 @@ cmake --build "$BUILD" --parallel "$JOBS"
 mkdir -p "$DIST/licenses" "$DIST/userdata"
 cp -f "$BUILD/NewSuperMarioBros2.exe" "$BUILD/SDL3.dll" "$SRC/extracted/NSMB2-EUR.cxi" \
       "$SRC/extracted/mii.romfs" "$SRC/extracted/shared-font.bcfnt" "$DIST/"
-cp -f "$SRC/licenses/Clockwork.txt" "$SRC/licenses/LuigisMansion2Recompiled.txt" "$DIST/licenses/" 2>/dev/null || true
+cp -f "$SRC/licenses/Clockwork.txt" "$SRC/licenses/LuigisMansion2Recompiled.txt" "$SRC/licenses/Inter-OFL.txt" "$DIST/licenses/" 2>/dev/null || true
 cp -f "$UP/SDL3-3.4.0/LICENSE.txt" "$DIST/licenses/SDL.txt" 2>/dev/null || true
 cp -f "$UP/xbyak-df112862583c2d327c1d9782fd28f53aa675f11d/COPYRIGHT" "$DIST/licenses/Xbyak.txt" 2>/dev/null || true
 [[ -e $DIST/userdata/settings.ini ]] || printf 'language=1\n' > "$DIST/userdata/settings.ini"

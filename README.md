@@ -38,6 +38,22 @@ starts the built game. Settings in the launcher: internal resolution, scaling, w
 HUD size, volume, language, plus VSync, frame interpolation and fullscreen under Advanced.
 Add the repository with *add a recomp by link* if it isn't in the store yet.
 
+### As an AppImage
+
+Build the game once, then package it as a single Linux file:
+
+```bash
+./make_appimage.sh
+# result: work/appimage/NewSuperMarioBros2-x86_64.AppImage
+```
+
+The AppImage holds the built game, SDL3 and the generated system resources. It does **not**
+contain your ROM or saves. It needs Wine or Proton to play: it uses Wine if found, then falls
+back to Proton (Steam). On first launch a popup asks for your own decrypted European image
+(`.3ds`, `.cci` or `.cxi`); the choice is remembered, so later launches start straight into
+the game. Saves, settings and the Wine or Proton data live in `~/.local/share/nsmb2-recompiled`
+(set `NSMB2_DATA_DIR` to use another folder).
+
 ## Default controls
 
 | 3DS input | Keyboard and mouse | Xbox controller | PlayStation controller |
@@ -97,11 +113,13 @@ SHA-256 is checked, so a wrong region or revision is refused instead of producin
 
 ```
 build.sh                     the Linux builder (all stages)
+make_appimage.sh             package work/dist as an AppImage (without the ROM or saves)
 play.sh                      RecompLauncher / player entry point (build once, then play)
+packaging/                   AppImage icon and desktop entry
 scripts/fetch-deps.sh        pinned dependencies, versions and hashes
 cmake/llvm-mingw-toolchain.cmake
-source/                      the port's source (upstream snapshot, MIT, unmodified)
-work/                        created by the build: toolchain, generated code, dist/ (git-ignored)
+source/                      the port's source (upstream snapshot, MIT, plus local changes)
+work/                        created by the build: toolchain, generated code, dist/, AppImage (git-ignored)
 ```
 
 ## Legal
